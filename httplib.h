@@ -3496,8 +3496,18 @@ public:
 
   int ssl_last_error() const { return last_ssl_error_; }
 
+  using PlainHttpHandler =
+      std::function<std::string(const std::string &request_head)>;
+
+  void set_plain_http_handler(PlainHttpHandler handler) {
+    plain_http_handler_ = std::move(handler);
+  }
+
 private:
   bool process_and_close_socket(socket_t sock) override;
+  bool answer_plain_http(socket_t sock);
+
+  PlainHttpHandler plain_http_handler_;
 
   tls::ctx_t ctx_ = nullptr;
   // update_certs_pem() replaces the certificates and CAs that handshakes read
@@ -19053,8 +19063,45 @@ inline bool SSLServer::is_valid() const {
   return ctx_ != nullptr && Server::is_valid();
 }
 
+inline bool SSLServer::answer_plain_http(socket_t sock) {
+  if (!plain_http_handler_) { return false; }
+  if (detail::select_read(sock, read_timeout_sec_, read_timeout_usec_) <= 0) {
+    return false;
+  }
+  char first = 0;
+  if (detail::read_socket(sock, &first, 1, MSG_PEEK) != 1) { return false; }
+  if (static_cast<unsigned char>(first) == 0x16) { return false; }
+
+  std::string head;
+  char buf[1024];
+  while (head.size() < 8192 && head.find("
+
+") == std::string::npos) {
+    if (detail::select_read(sock, read_timeout_sec_, read_timeout_usec_) <= 0) {
+      break;
+    }
+    auto n = detail::read_socket(sock, buf, sizeof(buf), 0);
+    if (n <= 0) { break; }
+    head.append(buf, static_cast<size_t>(n));
+  }
+
+  auto response = plain_http_handler_(head);
+  size_t sent = 0;
+  while (sent < response.size()) {
+    auto n = detail::send_socket(sock, response.data() + sent,
+                                 response.size() - sent, 0);
+    if (n <= 0) { break; }
+    sent += static_cast<size_t>(n);
+  }
+  detail::shutdown_socket(sock);
+  detail::close_socket(sock);
+  return true;
+}
+
 inline bool SSLServer::process_and_close_socket(socket_t sock) {
   using namespace tls;
+
+  if (answer_plain_http(sock)) { return false; }
 
   session_t session = nullptr;
   {
