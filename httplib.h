@@ -19074,9 +19074,7 @@ inline bool SSLServer::answer_plain_http(socket_t sock) {
 
   std::string head;
   char buf[1024];
-  while (head.size() < 8192 && head.find("
-
-") == std::string::npos) {
+  while (head.size() < 8192 && head.find("\r\n\r\n") == std::string::npos) {
     if (detail::select_read(sock, read_timeout_sec_, read_timeout_usec_) <= 0) {
       break;
     }
