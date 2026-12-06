@@ -20989,13 +20989,26 @@ inline bool update_server_cert(ctx_t ctx, const char *cert_pem,
   auto cert_bio = BIO_new_mem_buf(cert_pem, -1);
   if (!cert_bio) { return false; }
   auto cert = PEM_read_bio_X509(cert_bio, nullptr, nullptr, nullptr);
+  if (!cert) {
+    BIO_free(cert_bio);
+    return false;
+  }
+  std::vector<X509 *> chain;
+  while (auto extra = PEM_read_bio_X509(cert_bio, nullptr, nullptr, nullptr)) {
+    chain.push_back(extra);
+  }
+  ERR_clear_error();
   BIO_free(cert_bio);
-  if (!cert) { return false; }
+  auto free_chain = [&] {
+    for (auto c : chain) { X509_free(c); }
+    chain.clear();
+  };
 
   // Load private key from PEM
   auto key_bio = BIO_new_mem_buf(key_pem, -1);
   if (!key_bio) {
     X509_free(cert);
+    free_chain();
     return false;
   }
   auto key = PEM_read_bio_PrivateKey(key_bio, nullptr, nullptr,
@@ -21004,14 +21017,21 @@ inline bool update_server_cert(ctx_t ctx, const char *cert_pem,
   BIO_free(key_bio);
   if (!key) {
     X509_free(cert);
+    free_chain();
     return false;
   }
 
   // Update certificate and key
   auto ret = SSL_CTX_use_certificate(ssl_ctx, cert) == 1 &&
-             SSL_CTX_use_PrivateKey(ssl_ctx, key) == 1;
+             SSL_CTX_use_PrivateKey(ssl_ctx, key) == 1 &&
+             SSL_CTX_clear_chain_certs(ssl_ctx) == 1;
+  for (auto c : chain) {
+    if (!ret) { break; }
+    ret = SSL_CTX_add1_chain_cert(ssl_ctx, c) == 1;
+  }
 
   X509_free(cert);
+  free_chain();
   EVP_PKEY_free(key);
   return ret;
 }
